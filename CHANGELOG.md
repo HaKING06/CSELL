@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- The dashboard charts cumulative realized profit for the selected period. Estimated profit stays in the open-trades summary.
+- Existing backups use their original sale dates and amounts without a data migration.
+
 ## 1.1.0
 
 - The 12-month profit chart groups sales and forecasts by calendar month.

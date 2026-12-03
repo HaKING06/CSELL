@@ -1,6 +1,6 @@
 const DB_NAME = 'csell-local-v1';
 const DB_VERSION = 1;
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const MAX_LOCK_HOURS = 169;
 const API_ROOT = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en';
 const CATALOG_FILES = {
@@ -261,36 +261,40 @@ function renderTradeQueue(){
   const link=$('#queue-view-all');link.dataset.historyStatus=isReadyTab?'ready':'locked';link.textContent=isReadyTab?(window.CSELL_LANGUAGE==='en'?'View all ready items →':'Tüm satışa hazırları gör →'):(window.CSELL_LANGUAGE==='en'?'View all locked items →':'Tüm kilitli kayıtları gör →');
   updateImageFallbacks(container);
 }
-function chartSvg(values,forecastValues=[],labels=[]){
+function chartSvg(values,labels,step=false){
   const width=720,height=132,left=8,right=8,top=7,bottom=20,innerW=width-left-right,innerH=height-top-bottom;
-  const all=[...values,...forecastValues,0];let max=Math.max(...all),min=Math.min(...all);if(max===min){max+=1;min=Math.min(0,min)}const pad=Math.max((max-min)*.12,1);max+=pad;min-=pad*.28;
+  const all=[...values,0];let max=Math.max(...all),min=Math.min(...all);if(max===min){max+=1;min=Math.min(0,min)}const pad=Math.max((max-min)*.12,1);max+=pad;min-=pad*.28;
   const y=(v)=>top+(max-v)/(max-min)*innerH;
   const point=(arr,i)=>`${left+(arr.length<=1?innerW/2:i*innerW/(arr.length-1))},${y(arr[i])}`;
-  const path=values.map((v,i)=>`${i?'L':'M'}${point(values,i)}`).join(' ');
-  const fPath=forecastValues.map((v,i)=>{const [x,y]=point(forecastValues,i).split(',');return i?`H${x} V${y}`:`M${x},${y}`}).join(' ');
+  const path=values.map((value,i)=>{
+    const [x,y]=point(values,i).split(',');
+    if(!i)return `M${x},${y}`;
+    return step?`H${x} V${y}`:`L${x},${y}`;
+  }).join(' ');
   const baseline=y(0),area=values.length?`${path} L ${left+innerW},${baseline} L ${left},${baseline} Z`:'';
   const grid=[0,1,2,3].map(i=>{const gy=top+i*innerH/3;return `<line class="grid-line" x1="${left}" y1="${gy}" x2="${width-right}" y2="${gy}"/>`}).join('');
   const labelIdx=[0,Math.floor((labels.length-1)/3),Math.floor(2*(labels.length-1)/3),labels.length-1].filter((n,i,a)=>n>=0&&a.indexOf(n)===i);
   const xLabels=labelIdx.map(i=>`<text class="axis-label" x="${left+(labels.length<=1?innerW/2:i*innerW/(labels.length-1))}" y="${height-3}" text-anchor="${i===0?'start':i===labels.length-1?'end':'middle'}">${escapeHtml(labels[i]||'')}</text>`).join('');
   const markerStep=Math.max(1,Math.ceil(values.length/60));
-  const points=values.map((v,i)=>i%markerStep===0||i===values.length-1||v!==0?`<circle class="chart-point" cx="${left+(values.length<=1?innerW/2:i*innerW/(values.length-1))}" cy="${y(v)}" r="2.5"/>`:'').join('');
-  const forecastPoints=forecastValues.map((v,i)=>v!==0?`<circle class="chart-forecast-point" cx="${left+(forecastValues.length<=1?innerW/2:i*innerW/(forecastValues.length-1))}" cy="${y(v)}" r="3"/>`:'').join('');
-  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="chartGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#a9ec84" stop-opacity=".17"/><stop offset="100%" stop-color="#a9ec84" stop-opacity="0"/></linearGradient></defs>${grid}<line class="grid-line" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"/>${values.some(v=>v!==0)?`<path class="chart-area" d="${area}"/>`:''}${path?`<path class="chart-line" d="${path}"/>`:''}${fPath?`<path class="chart-line-forecast" d="${fPath}"/>`:''}${forecastPoints}${points}${xLabels}</svg>`;
+  const points=values.map((v,i)=>(step?(i===0||i===values.length-1||v!==values[i-1]):(i%markerStep===0||i===values.length-1||v!==0))?`<circle class="chart-point" cx="${left+(values.length<=1?innerW/2:i*innerW/(values.length-1))}" cy="${y(v)}" r="2.5"/>`:'').join('');
+  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="chartGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#a9ec84" stop-opacity=".17"/><stop offset="100%" stop-color="#a9ec84" stop-opacity="0"/></linearGradient></defs>${grid}<line class="grid-line" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"/>${values.some(v=>v!==0)?`<path class="chart-area" d="${area}"/>`:''}${path?`<path class="chart-line" d="${path}"/>`:''}${points}${xLabels}</svg>`;
 }
-function attachChartTooltip(container,actual,forecast,dates,granularity){
+function attachChartTooltip(container,totals,changes,dates,granularity){
   if(!container.querySelector('svg'))return;
   const tooltip=document.createElement('div');tooltip.className='chart-tooltip';tooltip.setAttribute('role','tooltip');tooltip.hidden=true;
   const crosshair=document.createElement('div');crosshair.className='chart-crosshair';crosshair.hidden=true;
   container.append(crosshair,tooltip);container._chartPoint=-1;
   container.onpointermove=event=>{
-    const rect=container.getBoundingClientRect();if(!rect.width||!actual.length)return;
+    const rect=container.getBoundingClientRect();if(!rect.width||!totals.length)return;
     const plotLeft=rect.width*(8/720),plotWidth=rect.width*(704/720),x=Math.min(plotLeft+plotWidth,Math.max(plotLeft,event.clientX-rect.left));
-    const index=actual.length===1?0:Math.round((x-plotLeft)/plotWidth*(actual.length-1));
-    const pointX=plotLeft+(actual.length===1?plotWidth/2:index*plotWidth/(actual.length-1));
+    const index=totals.length===1?0:Math.round((x-plotLeft)/plotWidth*(totals.length-1));
+    const pointX=plotLeft+(totals.length===1?plotWidth/2:index*plotWidth/(totals.length-1));
     if(container._chartPoint!==index){
       const date=dates[index],options=granularity==='day'?{weekday:'short',day:'numeric',month:'long',year:'numeric'}:granularity==='year'?{year:'numeric'}:{month:'long',year:'numeric'};
-      const dateLabel=new Intl.DateTimeFormat(locale(),options).format(date),actualLabel=window.CSELL_LANGUAGE==='en'?'Realized profit':'Gerçekleşen kâr',forecastLabel=window.CSELL_LANGUAGE==='en'?'Estimated profit':'Tahmini kâr';
-      tooltip.innerHTML=`<strong>${escapeHtml(dateLabel)}</strong><span><i class="legend-dot realized"></i>${actualLabel}<b>${money(Math.round(actual[index]*100))}</b></span><span><i class="legend-dot forecast"></i>${forecastLabel}<b>${money(Math.round(forecast[index]*100))}</b></span>`;
+      const dateLabel=new Intl.DateTimeFormat(locale(),options).format(date);
+      const cumulative=window.CSELL_LANGUAGE==='en'?'Cumulative net profit':'Birikimli net kâr';
+      const change=window.CSELL_LANGUAGE==='en'?'Net profit this period':'Bu dilimde net kâr';
+      tooltip.innerHTML=`<strong>${escapeHtml(dateLabel)}</strong><span><i class="legend-dot realized"></i>${cumulative}<b>${money(totals[index])}</b></span><span>${change}<b>${money(changes[index])}</b></span>`;
       container._chartPoint=index;
     }
     tooltip.hidden=false;crosshair.hidden=false;
@@ -301,69 +305,53 @@ function attachChartTooltip(container,actual,forecast,dates,granularity){
   };
   container.onpointerleave=()=>{tooltip.hidden=true;crosshair.hidden=true;container._chartPoint=-1};
 }
+function profitHistory(records,range,now=new Date()){
+  const sold=records.filter(record=>record.soldAt)
+    .map(record=>({record,date:new Date(record.soldAt)}))
+    .filter(({date})=>date<=now);
+  const days=Number(range)||30, allTime=range==='all';
+  const dayNumber=date=>Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000;
+  const monthNumber=date=>date.getFullYear()*12+date.getMonth();
+  const earliest=sold.reduce((first,{date})=>date<first?date:first,now);
+  const longHistory=allTime&&dayNumber(now)-dayNumber(earliest)>=730;
+  const yearly=longHistory&&monthNumber(now)-monthNumber(earliest)>=180;
+  const monthly=longHistory||days===365;
+  const granularity=yearly?'year':monthly?'month':'day';
+  const start=allTime?earliest:days===365
+    ?new Date(now.getFullYear(),now.getMonth()-11,1)
+    :new Date(now.getFullYear(),now.getMonth(),now.getDate()-days+1);
+  const indexOf=date=>yearly?date.getFullYear()-start.getFullYear()
+    :monthly?monthNumber(date)-monthNumber(start):dayNumber(date)-dayNumber(start);
+  const dates=Array.from({length:indexOf(now)+1},(_,i)=>yearly
+    ?new Date(start.getFullYear()+i,0,1)
+    :monthly?new Date(start.getFullYear(),start.getMonth()+i,1)
+    :new Date(start.getFullYear(),start.getMonth(),start.getDate()+i));
+  const changes=Array(dates.length).fill(0);
+  let sales=0;
+  for(const {record,date} of sold){
+    const index=indexOf(date);
+    if(index<0)continue;
+    changes[index]+=realizedProfit(record);
+    sales++;
+  }
+  let total=0;
+  const totals=changes.map(change=>total+=change);
+  return {dates,granularity,changes,totals,total,sales};
+}
 function renderProfitChart(){
-  const range=$('#chart-range')?.value||'30',allTime=range==='all',days=Number(range)||30,now=new Date(),dayMs=86400000;
-  const forecastDate=record=>new Date(Math.max(now.getTime(),unlockAt(record).getTime()));
-  const latestForecast=state.trades.reduce((latest,record)=>record.soldAt?latest:(forecastDate(record)>latest?forecastDate(record):latest),now);
-  let start,bucketCount,indexFor,labels,dates,granularity;
-  if(allTime){
-    const eventDates=[now,...state.trades.map(record=>new Date(record.soldAt||forecastDate(record)))].filter(date=>!Number.isNaN(date.getTime()));
-    const first=eventDates.reduce((earliest,date)=>date<earliest?date:earliest,now);
-    const firstDay=new Date(first.getFullYear(),first.getMonth(),first.getDate()),lastDay=new Date(latestForecast.getFullYear(),latestForecast.getMonth(),latestForecast.getDate());
-    const firstOrdinal=Date.UTC(firstDay.getFullYear(),firstDay.getMonth(),firstDay.getDate()),lastOrdinal=Date.UTC(lastDay.getFullYear(),lastDay.getMonth(),lastDay.getDate());
-    const dayCount=Math.max(1,Math.floor((lastOrdinal-firstOrdinal)/dayMs)+1);
-    if(dayCount<=730){
-      granularity='day';start=firstDay;bucketCount=dayCount;
-      indexFor=(date)=>{const d=new Date(date);if(Number.isNaN(d.getTime()))return -1;const ordinal=Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()),index=Math.floor((ordinal-firstOrdinal)/dayMs);return index>=0&&index<bucketCount?index:-1};
-      dates=Array.from({length:bucketCount},(_,i)=>new Date(start.getFullYear(),start.getMonth(),start.getDate()+i));labels=Array(bucketCount).fill('');
-      const ticks=[0,Math.floor((bucketCount-1)/3),Math.floor(2*(bucketCount-1)/3),bucketCount-1];
-      [...new Set(ticks)].forEach(i=>{const date=dates[i],month=new Intl.DateTimeFormat(locale(),{month:'short'}).format(date);labels[i]=`${date.getDate()} ${month}${date.getFullYear()!==now.getFullYear()?' '+date.getFullYear():''}`});
-    }else{
-      const firstMonth=new Date(firstDay.getFullYear(),firstDay.getMonth(),1),lastMonth=new Date(lastDay.getFullYear(),lastDay.getMonth(),1);
-      const monthCount=(lastMonth.getFullYear()-firstMonth.getFullYear())*12+lastMonth.getMonth()-firstMonth.getMonth()+1,yearly=monthCount>180;
-      start=yearly?new Date(firstMonth.getFullYear(),0,1):firstMonth;granularity=yearly?'year':'month';
-      bucketCount=yearly?lastMonth.getFullYear()-start.getFullYear()+1:monthCount;bucketCount=Math.max(1,bucketCount);
-      indexFor=(date)=>{const d=new Date(date);if(Number.isNaN(d.getTime())||d<start||d>latestForecast)return -1;const index=yearly?d.getFullYear()-start.getFullYear():(d.getFullYear()-start.getFullYear())*12+d.getMonth()-start.getMonth();return index>=0&&index<bucketCount?index:-1};
-      dates=Array.from({length:bucketCount},(_,i)=>yearly?new Date(start.getFullYear()+i,0,1):new Date(start.getFullYear(),start.getMonth()+i,1));
-      labels=dates.map(date=>yearly?String(date.getFullYear()):new Intl.DateTimeFormat(locale(),{month:'short',year:monthCount>24?'2-digit':undefined}).format(date));
-    }
-  }else{
-    const dayOrdinal=date=>{const value=new Date(date);return Math.floor(Date.UTC(value.getFullYear(),value.getMonth(),value.getDate())/dayMs)};
-    const today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-    start=new Date(today);start.setDate(start.getDate()-Math.max(1,days-1));
-    const futureDays=Math.min(days,Math.max(0,dayOrdinal(latestForecast)-dayOrdinal(now)));
-    if(days>180){
-      start=new Date(now.getFullYear(),now.getMonth()-11,1);
-      granularity='month';
-      const monthIndex=date=>(date.getFullYear()-start.getFullYear())*12+date.getMonth()-start.getMonth();
-      bucketCount=monthIndex(latestForecast)+1;
-      indexFor=value=>{
-        const index=monthIndex(new Date(value));
-        return index>=0&&index<bucketCount?index:-1;
-      };
-      dates=Array.from({length:bucketCount},(_,i)=>new Date(start.getFullYear(),start.getMonth()+i,1));
-      labels=dates.map(date=>new Intl.DateTimeFormat(locale(),{month:'short',year:'2-digit'}).format(date));
-    }else{
-      bucketCount=Math.min(days,90)+futureDays;granularity='day';
-      indexFor=(date)=>{const d=new Date(date);if(Number.isNaN(d.getTime()))return -1;const index=dayOrdinal(d)-dayOrdinal(start);return index>=0&&index<bucketCount?index:-1};
-      dates=Array.from({length:bucketCount},(_,i)=>new Date(start.getFullYear(),start.getMonth(),start.getDate()+i));labels=Array(bucketCount).fill('');
-      const tickIndices=[0,Math.floor((bucketCount-1)/3),Math.floor(2*(bucketCount-1)/3),bucketCount-1];
-      [...new Set(tickIndices)].forEach(i=>{const d=dates[i];labels[i]=`${d.getDate()} ${new Intl.DateTimeFormat(locale(),{month:'short'}).format(d)}`});
-    }
-  }
-  const actual=Array(bucketCount).fill(0),forecast=Array(bucketCount).fill(0);
-  for(const record of state.trades){
-    if(record.soldAt){const i=indexFor(record.soldAt);if(i>=0)actual[i]+=realizedProfit(record)/100}
-    else {const i=indexFor(forecastDate(record));if(i>=0)forecast[i]+=plannedProfit(record)/100}
-  }
-  const chart=$('#profit-chart');chart.onpointermove=null;chart.onpointerleave=null;chart._chartPoint=-1;chart.innerHTML=state.trades.length?chartSvg(actual,forecast,labels):'<div class="chart-placeholder">İlk satışını kaydettiğinde kâr eğrin burada görünecek.</div>';
-  if(state.trades.length)attachChartTooltip(chart,actual,forecast,dates,granularity);
-  const actualSum=Math.round(actual.reduce((a,b)=>a+b,0)*100),forecastSum=Math.round(forecast.reduce((a,b)=>a+b,0)*100);
-  const hasForecast=forecast.some(value=>value!==0);
-  const period=allTime?'tüm tarihler':days>180?'son 12 ay':`son ${days} gün`;
-  $('#chart-total').textContent=money(actualSum);$('#chart-period').textContent=hasForecast?`${period} + tahmin`:period;
-  const forecastSign=forecastSum>0?'+':forecastSum<0?'−':'';
-  $('#chart-change').textContent=hasForecast?`${forecastSign}${money(Math.abs(forecastSum))} tahmini`:state.trades.length?'net kâr':'—';
+  const range=$('#chart-range').value;
+  const {dates,granularity,changes,totals,total,sales}=profitHistory(state.trades,range);
+  const options=granularity==='year'?{year:'numeric'}:granularity==='month'
+    ?{month:'short',year:'2-digit'}:{day:'numeric',month:'short'};
+  const format=new Intl.DateTimeFormat(locale(),options);
+  const chart=$('#profit-chart');
+  chart.onpointermove=null;
+  chart.onpointerleave=null;
+  chart.innerHTML=sales?chartSvg(totals.map(value=>value/100),dates.map(date=>format.format(date)),true)
+    :'<div class="chart-placeholder">Bu dönemde tamamlanan satış yok.</div>';
+  if(sales)attachChartTooltip(chart,totals,changes,dates,granularity);
+  $('#chart-total').textContent=money(total);
+  $('#chart-period').textContent=range==='all'?'tüm tarihler':range==='365'?'son 12 ay':`son ${range} gün`;
 }
 
 function historyRows(){
@@ -416,7 +404,7 @@ function renderReports(){
   $('#report-cards').innerHTML=[['Gerçekleşen kâr',money(profit),`${sold.length} tamamlanan satış`],['Tahmini açık kâr',money(forecast),`${active.length} aktif işlem`],['Satış geliri',money(sold.reduce((s,t)=>s+totalsFor(t,true).net,0)),`komisyon sonrası`],['Yatırılan tutar',money(range.reduce((s,t)=>s+t.buyCents,0)),`${range.length} toplam işlem`]].map((x,i)=>`<article class="report-card"><small>${x[0]}</small><strong class="${i===0&&profit>=0?'money-positive':''}">${x[1]}</strong><span>${x[2]}</span></article>`).join('');
   const months=Array.from({length:12},(_,i)=>new Date(now.getFullYear(),now.getMonth()-11+i,1));
   const monthValues=months.map(month=>state.trades.filter(t=>t.soldAt&&new Date(t.soldAt).getFullYear()===month.getFullYear()&&new Date(t.soldAt).getMonth()===month.getMonth()).reduce((s,t)=>s+realizedProfit(t)/100,0));
-  $('#monthly-chart').innerHTML=state.trades.length?chartSvg(monthValues,[],months.map(d=>new Intl.DateTimeFormat(locale(),{month:'short'}).format(d))):'<div class="chart-placeholder">İşlem kayıtların oluştukça rapor burada görünür.</div>';
+  $('#monthly-chart').innerHTML=state.trades.length?chartSvg(monthValues,months.map(d=>new Intl.DateTimeFormat(locale(),{month:'short'}).format(d))):'<div class="chart-placeholder">İşlem kayıtların oluştukça rapor burada görünür.</div>';
   const catMap=new Map();for(const t of sold){const cat=categoryName(recordMainItem(t).category||t.category);catMap.set(cat,(catMap.get(cat)||0)+realizedProfit(t))}
   const catRows=[...catMap].sort((a,b)=>b[1]-a[1]),maxCat=Math.max(1,...catRows.map(x=>Math.abs(x[1])));
   $('#category-report').innerHTML=catRows.length?catRows.slice(0,7).map(([name,value])=>`<div class="category-line"><span>${escapeHtml(name)}</span><span class="category-bar"><i style="width:${Math.max(3,Math.abs(value)/maxCat*100)}%"></i></span><strong class="${value<0?'money-negative':''}">${money(value)}</strong></div>`).join(''):'<div class="chart-placeholder">Satış kaydı bulunmuyor.</div>';
