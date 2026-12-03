@@ -59,3 +59,14 @@
 @media(min-width:851px) and (max-width:1200px){.filter-bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch}.filter-bar>*{min-width:0;width:100%;max-width:none}.search-box{grid-column:span 2}.filter-bar select{width:100%;min-width:0;padding-right:20px}.date-filter{grid-column:span 2;min-width:0}.date-filter input{width:100%;min-width:0}.filter-bar .button{justify-self:start;width:auto}}
 @media(max-width:1200px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.calculation-example{align-items:flex-start}.calculation-example small{white-space:normal}.calculation-example>strong{font-size:14px}.lock-panel{min-height:220px}}
+
+.trade-metric{display:block;margin-top:4px;color:var(--muted,#91a1a3);font:10px var(--mono);white-space:nowrap}
+#sale-date-field{margin-bottom:9px}
+#sale-date-field[hidden]{display:none}
+.detail-lock{flex-wrap:wrap}
+#detail-title{overflow-wrap:anywhere}
+.comparable-sales{margin-top:14px;border-top:1px solid #2a3840;padding-top:10px}
+.comparable-sales h3{margin:0;font-size:12px}
+.comparable-sales ul{list-style:none;margin:6px 0 0;padding:0}
+.comparable-sales li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;padding:6px 0;font-size:11px}
+#detail-sold,#detail-edit{min-height:44px}

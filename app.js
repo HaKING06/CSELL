@@ -1,6 +1,6 @@
 const DB_NAME = 'csell-local-v1';
 const DB_VERSION = 1;
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const MAX_LOCK_HOURS = 169;
 const API_ROOT = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en';
 const CATALOG_FILES = {
@@ -41,8 +41,26 @@ function dbRequest(store,method,value){
     else if(method==='delete')req=objectStore.delete(value);
     else if(method==='clear')req=objectStore.clear();
     else req=objectStore.put(value);
-    req.onsuccess=()=>resolve(req.result);
-    req.onerror=()=>reject(req.error);
+    tx.oncomplete=()=>resolve(req.result);
+    tx.onabort=()=>reject(tx.error);
+  });
+}
+function createTrade(record){
+  return new Promise((resolve,reject)=>{
+    const tx=state.db.transaction(['trades','settings'],'readwrite');
+    const settings=tx.objectStore('settings');
+    const request=settings.get('app');
+    let nextId;
+    request.onsuccess=()=>{
+      const saved=request.result?.value||state.settings;
+      const sequence=Number(saved.nextId)||1;
+      nextId=sequence+1;
+      record.id='C-'+String(sequence).padStart(6,'0');
+      tx.objectStore('trades').add(record);
+      settings.put({key:'app',value:{...saved,nextId}});
+    };
+    tx.oncomplete=()=>{state.settings.nextId=nextId;resolve()};
+    tx.onabort=()=>reject(tx.error);
   });
 }
 const money=(value)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format((Number(value)||0)/100);
@@ -50,12 +68,12 @@ const cents=(value)=>Math.round((Number.parseFloat(value)||0)*100);
 const clampLockHours=(value)=>Math.min(MAX_LOCK_HOURS,Math.max(0,Math.round(Number(value)||0)));
 const recordLockHours=(record)=>clampLockHours(record.lockHours??((Number(record.lockDays)||0)*24));
 function setLockInputs(daysInput,hoursInput,totalHours){const hours=clampLockHours(totalHours);daysInput.value=Math.floor(hours/24);hoursInput.value=hours%24}
-const feeCents=(gross,settings=state.settings)=>gross>0?Math.max(1,Math.ceil(gross*(Number(settings.feeRate)||0)/100))+Math.round((Number(settings.feeFixed)||0)*100):0;
+const feeCents=(gross,settings=state.settings)=>gross>0?Math.max(1,Math.ceil(gross*(Number(settings.feeRate)||0)/100))+Math.round(Number(settings.feeFixed)||0):0;
 const netCents=(gross,settings=state.settings)=>Math.max(0,gross-feeCents(gross,settings));
 const escapeHtml=(value)=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function safeUrl(value){try{const u=new URL(value,location.href);return ['https:','http:'].includes(u.protocol)?u.href:''}catch{return ''}}
 function itemName(item){return item?.market_hash_name||item?.name||'İsimsiz item'}
-function itemImage(item){return safeUrl(item?.image||item?.icon_url||item?.icon_url_large||'')}
+function itemImage(item){const url=item?.image||item?.icon_url||item?.icon_url_large;return url?safeUrl(url):''}
 function rarityColor(item){const color=item?.rarity?.color||'';return /^#[0-9a-f]{6}$/i.test(color)?color:'#75918b'}
 function categoryName(category){const label=LABELS[category]||LABELS.other;return window.CSELL_I18N?.translate?.(label)||label}
 function itemSearchLabel(category){if(window.CSELL_LANGUAGE!=='en')return `${categoryName(category)} ara`;return ({skin:'Search skins',case:'Search cases and capsules',agent:'Search agents',sticker:'Search stickers',sticker_slab:'Search sticker slabs',charm:'Search charms',music_kit:'Search music kits',patch:'Search patches',graffiti:'Search graffiti',collectible:'Search collectibles',key:'Search case keys'})[category]||`Search ${categoryName(category)}`}
@@ -88,7 +106,7 @@ function saleLines(recordOrEditor=state.editor,actual=false){
 function totalsFor(record,actual=false){
   const lines=saleLines(record,actual);
   const gross=lines.reduce((sum,line)=>sum+line.gross,0);
-  const net=lines.reduce((sum,line)=>sum+netCents(line.gross),0);
+  const net=lines.reduce((sum,line)=>sum+netCents(line.gross,(actual&&record.saleFees)||state.settings),0);
   const cost=Number(record.buyCents)||0;
   return {gross,net,fees:gross-net,profit:net-cost,lines};
 }
@@ -96,6 +114,36 @@ function unlockAt(record){return new Date(new Date(record.boughtAt).getTime()+re
 function isReady(record,now=Date.now()){return unlockAt(record).getTime()<=now}
 function realizedProfit(record){return record.soldAt?totalsFor(record,true).profit:0}
 function plannedProfit(record){return record.soldAt?0:totalsFor(record,false).profit}
+function returnOnCost(record,profit){
+  return Number(record.buyCents)>0?profit/Number(record.buyCents):null;
+}
+function saleMinutes(record){
+  if(!record.soldAt||!record.boughtAt)return null;
+  const elapsed=Date.parse(record.soldAt)-Date.parse(record.boughtAt);
+  return Number.isFinite(elapsed)&&elapsed>=0?Math.floor(elapsed/60000):null;
+}
+function saleDuration(record){
+  const minutes=saleMinutes(record);
+  if(minutes===null)return '';
+  const unit=new Intl.NumberFormat(locale(),{style:'unit',unit:minutes>=60?'hour':'minute',unitDisplay:'short'});
+  if(minutes<60)return unit.format(minutes);
+  const hours=Math.floor(minutes/60);
+  if(hours<24)return unit.format(hours);
+  const days=new Intl.NumberFormat(locale(),{style:'unit',unit:'day',unitDisplay:'short'}).format(Math.floor(hours/24));
+  return hours%24?days+' '+unit.format(hours%24):days;
+}
+function profitRate(record,profit){
+  const rate=returnOnCost(record,profit);
+  return rate===null?'':new Intl.NumberFormat(locale(),{style:'percent',signDisplay:'exceptZero',maximumFractionDigits:2}).format(rate);
+}
+function profitMarkup(record,profit){
+  const rate=profitRate(record,profit);
+  return (record.soldAt?'':'~')+money(profit)+(rate?'<small class="trade-metric">'+rate+'</small>':'');
+}
+function saleStatusMarkup(record){
+  const duration=saleDuration(record);
+  return statusMarkup(record)+(duration?'<small class="trade-metric">'+duration+'</small>':'');
+}
 function toast(message,type='success'){
   const node=document.createElement('div');node.className=`toast${type==='error'?' error':''}`;node.innerHTML=`<span>${type==='error'?'!':'✓'}</span><span>${escapeHtml(message)}</span>`;
   $('#toast-region').append(node);setTimeout(()=>node.remove(),3600)
@@ -181,7 +229,7 @@ function renderDashboard(){
   tbody.innerHTML=sorted.map(record=>{
     const profit=record.soldAt?realizedProfit(record):plannedProfit(record);
     const when=record.soldAt?record.soldAt:record.boughtAt;
-    return `<tr data-record="${escapeHtml(record.id)}"><td>${itemCell(record)}</td><td><span class="date-cell">${escapeHtml(shortDate(when))}<small>${escapeHtml(new Intl.DateTimeFormat(locale(),{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(when)))}</small></span></td><td class="money">${money(record.buyCents)}</td><td class="money ${profit>=0?'money-positive':'money-negative'}">${record.soldAt?money(profit):`~${money(profit)}`}</td><td>${statusMarkup(record)}</td><td><button class="row-action" data-action="detail" data-id="${escapeHtml(record.id)}" title="İşlem ayrıntısı" aria-label="İşlem ayrıntısı">↗</button></td></tr>`
+    return `<tr data-record="${escapeHtml(record.id)}"><td>${itemCell(record)}</td><td><span class="date-cell">${escapeHtml(shortDate(when))}<small>${escapeHtml(new Intl.DateTimeFormat(locale(),{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(when)))}</small></span></td><td class="money">${money(record.buyCents)}</td><td class="money ${profit>=0?'money-positive':'money-negative'}">${profitMarkup(record,profit)}</td><td>${saleStatusMarkup(record)}</td><td><button class="row-action" data-action="detail" data-id="${escapeHtml(record.id)}" title="İşlem ayrıntısı" aria-label="İşlem ayrıntısı">↗</button></td></tr>`
   }).join('');
   $('#dashboard-empty').hidden=state.trades.length!==0;
   $('#recent-body').closest('.table-wrap').hidden=state.trades.length===0;
@@ -285,9 +333,16 @@ function renderProfitChart(){
     start=new Date(today);start.setDate(start.getDate()-Math.max(1,days-1));
     const futureDays=Math.min(days,Math.max(0,dayOrdinal(latestForecast)-dayOrdinal(now)));
     if(days>180){
-      const totalDays=days+futureDays;bucketCount=12+Math.ceil(futureDays/(days/12));granularity='month';const endExclusive=new Date(start.getTime()+totalDays*dayMs);
-      indexFor=(date)=>{const d=new Date(date);if(Number.isNaN(d.getTime())||d<start||d>=endExclusive)return -1;return Math.min(bucketCount-1,Math.floor((d-start)/(totalDays*dayMs)*bucketCount))};
-      dates=Array.from({length:bucketCount},(_,i)=>new Date(start.getTime()+i*totalDays/bucketCount*dayMs));labels=dates.map(d=>new Intl.DateTimeFormat(locale(),{month:'short',year:bucketCount>12?'2-digit':undefined}).format(d));
+      start=new Date(now.getFullYear(),now.getMonth()-11,1);
+      granularity='month';
+      const monthIndex=date=>(date.getFullYear()-start.getFullYear())*12+date.getMonth()-start.getMonth();
+      bucketCount=monthIndex(latestForecast)+1;
+      indexFor=value=>{
+        const index=monthIndex(new Date(value));
+        return index>=0&&index<bucketCount?index:-1;
+      };
+      dates=Array.from({length:bucketCount},(_,i)=>new Date(start.getFullYear(),start.getMonth()+i,1));
+      labels=dates.map(date=>new Intl.DateTimeFormat(locale(),{month:'short',year:'2-digit'}).format(date));
     }else{
       bucketCount=Math.min(days,90)+futureDays;granularity='day';
       indexFor=(date)=>{const d=new Date(date);if(Number.isNaN(d.getTime()))return -1;const index=dayOrdinal(d)-dayOrdinal(start);return index>=0&&index<bucketCount?index:-1};
@@ -341,7 +396,8 @@ function renderHistory(){
     const items=[recordMainItem(record),record.charm,record.slab,...(record.extras||[]).map(x=>x.item||x)].filter(Boolean);
     const category=items[0]?.category||record.category;
     const status=statusMarkup(record);
-    return `<tr data-record="${escapeHtml(record.id)}"><td><span class="transaction-id">${escapeHtml(record.id)}</span></td><td>${itemCell(record,true)}</td><td><span class="date-cell">${escapeHtml(shortDate(date))}<small>${escapeHtml(new Intl.DateTimeFormat(locale(),{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(date)))}</small></span></td><td class="money">${money(record.buyCents)}</td><td class="money">${record.soldAt?money(total.net):`~${money(totalsFor(record).net)}`}</td><td class="money ${profit>=0?'money-positive':'money-negative'}">${record.soldAt?'': '~'}${money(profit)}</td><td>${status}</td><td><span class="row-actions"><button class="row-action" data-action="detail" data-id="${escapeHtml(record.id)}" title="Ayrıntı" aria-label="Ayrıntı">↗</button><button class="row-action" data-action="edit" data-id="${escapeHtml(record.id)}" title="Düzenle" aria-label="Düzenle">✎</button><button class="row-action delete" data-action="delete" data-id="${escapeHtml(record.id)}" title="Sil" aria-label="Sil">×</button></span></td></tr>`
+    const duration=saleDuration(record);
+    return `<tr data-record="${escapeHtml(record.id)}"><td><span class="transaction-id">${escapeHtml(record.id)}</span></td><td>${itemCell(record,true)}</td><td><span class="date-cell">${escapeHtml(shortDate(date))}<small>${escapeHtml(new Intl.DateTimeFormat(locale(),{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(date)))}</small></span></td><td class="money">${money(record.buyCents)}</td><td class="money">${record.soldAt?money(total.net):`~${money(totalsFor(record).net)}`}</td><td class="money ${profit>=0?'money-positive':'money-negative'}">${profitMarkup(record,profit)}</td><td>${status}${duration?'<small class="trade-metric">'+duration+'</small>':''}</td><td><span class="row-actions"><button class="row-action" data-action="detail" data-id="${escapeHtml(record.id)}" title="Ayrıntı" aria-label="Ayrıntı">↗</button><button class="row-action" data-action="edit" data-id="${escapeHtml(record.id)}" title="Düzenle" aria-label="Düzenle">✎</button><button class="row-action delete" data-action="delete" data-id="${escapeHtml(record.id)}" title="Sil" aria-label="Sil">×</button></span></td></tr>`
   }).join('');
   $('#history-empty').hidden=rows.length>0;$('#history-body').closest('.table-wrap').hidden=rows.length===0;
   $('#result-count').textContent=`${rows.length} / ${state.trades.length} kayıt`;
@@ -459,18 +515,22 @@ function updateSalePreview(){
 }
 function updateProfitEstimate(){
   const buy=cents($('#buy-price').value),lines=selectedSaleEntries();
-  const sold=$('#mark-sold').checked,actual=lines.reduce((sum,line)=>{const input=$(`[data-actual-price="${CSS.escape(line.key)}"]`);return sum+netCents(input?cents(input.value):line.price)},0);
+  const sold=$('#mark-sold').checked;
+  const saleFees=state.trades.find(record=>record.id===state.editor.recordId)?.saleFees||state.settings;
+  const actualLines=lines.map(line=>{const input=$(`[data-actual-price="${CSS.escape(line.key)}"]`);return input?cents(input.value):line.price});
+  const actual=actualLines.reduce((sum,price)=>sum+netCents(price,saleFees),0);
   const expected=lines.reduce((sum,line)=>sum+netCents(line.price),0);
   const value=(sold?actual:expected)-buy;
   $('#estimate-profit').textContent=money(value);$('#estimate-profit').style.color=value<0?'#e99797':'#bdf191';
   $('#estimate-label').textContent=sold?'Gerçekleşen net kâr':'Komisyon sonrası tahmini kâr';
-  const gross=lines.reduce((sum,line)=>sum+(sold?cents($(`[data-actual-price="${CSS.escape(line.key)}"]`)?.value??line.price):line.price),0);
+  const gross=sold?actualLines.reduce((sum,price)=>sum+price,0):lines.reduce((sum,line)=>sum+line.price,0);
   const net=sold?actual:expected,fees=gross-net,profit=net-buy;
   $('#estimate-detail').textContent=lines.length?`${money(gross)} satış − ${money(fees)} kesinti − ${money(buy)} alış`:'Satış fiyatlarını girince hesaplanır';
   $('#profit-target-value').textContent=profit>0?`+${money(profit)}`:money(profit);
   $('#profit-target-value').classList.toggle('negative',profit<0);
   $('#profit-target-title').textContent=sold?(window.CSELL_LANGUAGE==='en'?'Realized profit':'Gerçekleşen net kâr'):(window.CSELL_LANGUAGE==='en'?'Live profit target':'Canlı kâr hedefi');
-  $('#profit-target-detail').textContent=lines.length?(window.CSELL_LANGUAGE==='en'?`${money(net)} net proceeds − ${money(buy)} purchase · ${lines.length} item${lines.length===1?'':'s'} · ${state.settings.feeRate}% fee`:`${money(net)} net satış − ${money(buy)} alış · ${lines.length} ürün · %${state.settings.feeRate} komisyon`):(window.CSELL_LANGUAGE==='en'?'Enter sale prices to see the target profit':'Satış fiyatlarını girince hedef kâr burada görünür.');
+  const feeRate=sold?saleFees.feeRate:state.settings.feeRate;
+  $('#profit-target-detail').textContent=lines.length?(window.CSELL_LANGUAGE==='en'?`${money(net)} net proceeds − ${money(buy)} purchase · ${lines.length} item${lines.length===1?'':'s'} · ${feeRate}% fee`:`${money(net)} net satış − ${money(buy)} alış · ${lines.length} ürün · %${feeRate} komisyon`):(window.CSELL_LANGUAGE==='en'?'Enter sale prices to see the target profit':'Satış fiyatlarını girince hedef kâr burada görünür.');
 }
 function editorLineRows(){
   const rows=[];if(state.editor.main)rows.push({key:'main',name:itemName(state.editor.main),expected:$('#main-sale').value});
@@ -481,7 +541,8 @@ function editorLineRows(){
 function renderActualPrices(record=null){
   const rows=editorLineRows(),container=$('#actual-prices');
   if(!rows.length){container.innerHTML='<div class="results-empty">Önce ürün seç.</div>';return}
-  const old=record?.actualPrices||{};
+  const old={...(record?.actualPrices||{})};
+  container.querySelectorAll('[data-actual-price]').forEach(input=>{if(input.value!=='')old[input.dataset.actualPrice]=cents(input.value)});
   container.innerHTML=rows.map(row=>{const previous=old[row.key]!==undefined?(Number(old[row.key])/100).toFixed(2):row.expected;return `<label class="actual-price-row"><span>${escapeHtml(row.name)}</span><input type="number" data-actual-price="${escapeHtml(row.key)}" min="0" step="0.01" value="${escapeHtml(previous)}" placeholder="0.00" aria-label="${escapeHtml(row.name)} gerçek satış fiyatı"></label>`}).join('');
   container.querySelectorAll('input').forEach(input=>input.addEventListener('input',updateProfitEstimate));
 }
@@ -496,11 +557,11 @@ function clearEditor(){
   $('#bought-at').value=localInputValue();setLockInputs($('#lock-days'),$('#lock-hours'),state.settings.lockHours);
   $('#has-charm').checked=false;$('#has-slab').checked=false;$('#charm-picker').hidden=true;$('#slab-picker').hidden=true;
   $('#selected-main').hidden=true;$('#selected-charm').hidden=true;$('#selected-slab').hidden=true;$('#manual-item-toggle').checked=false;$('#manual-fields').hidden=true;$('#manual-name').value='';$('#manual-image').value='';
-  $('#main-sale').value='';$('#charm-sale').value='';$('#slab-sale').value='';$('#buy-price').value='';$('#trade-notes').value='';$('#extra-attachment-form').hidden=true;$('#extra-selected-list').innerHTML='';$('#actual-prices').innerHTML='';$('#actual-prices').hidden=true;$('#mark-sold').checked=false;$('#realized-section').hidden=false;
+  $('#main-sale').value='';$('#charm-sale').value='';$('#slab-sale').value='';$('#buy-price').value='';$('#trade-notes').value='';$('#extra-attachment-form').hidden=true;$('#extra-selected-list').innerHTML='';$('#actual-prices').innerHTML='';$('#actual-prices').hidden=true;$('#mark-sold').checked=false;setSaleFields();$('#realized-section').hidden=false;
   $('#item-search').value='';$('#item-results').innerHTML='';$('#item-results').hidden=true;$('#extra-search').value='';$('#extra-results').innerHTML='';
   renderCategoryPills();$('#item-picker-label').textContent=itemSearchLabel('skin');updateSalePreview();updateUnlockPreview();
 }
-async function openTradeDialog(recordId=null){
+async function openTradeDialog(recordId=null,completeSale=false){
   clearEditor();const record=recordId?state.trades.find(item=>item.id===recordId):null;
   $('#trade-dialog').showModal();
   if(record){
@@ -516,9 +577,21 @@ async function openTradeDialog(recordId=null){
     for(const extra of state.editor.extras){extra.lineId ||= extra.id||`extra-${crypto.randomUUID()}`;extra.category=extra.item?.category||extra.category||'other'}
     renderExtraSelected();
     selectMainItem(state.editor.main);
-    $('#mark-sold').checked=!!record.soldAt;renderActualPrices(record);$('#actual-prices').hidden=!record.soldAt;
+    $('#mark-sold').checked=!!record.soldAt||completeSale;
+    setSaleFields(record);
+    if(completeSale)$('#sold-at').focus();
   } else {setMainCategory('skin')}
   updateSalePreview();updateUnlockPreview();
+}
+function setSaleFields(record){
+  const sold=$('#mark-sold').checked;
+  const input=$('#sold-at');
+  $('#sale-date-field').hidden=!sold;
+  $('#actual-prices').hidden=!sold;
+  input.required=sold;
+  if(!sold)return;
+  if(!input.value)input.value=localInputValue(record?.soldAt?new Date(record.soldAt):new Date());
+  renderActualPrices(record);
 }
 function renderExtraSelected(){
   const container=$('#extra-selected-list');container.innerHTML=state.editor.extras.map(item=>`<div class="extra-selected-row"><strong>${escapeHtml(itemName(item))}</strong><label class="input-prefix"><span>$</span><input type="number" min="0" step="0.01" value="${escapeHtml(((item.sale||0)/100).toFixed(2))}" data-extra-price="${escapeHtml(item.lineId)}" aria-label="${escapeHtml(itemName(item))} satış fiyatı"></label><button type="button" data-remove-extra="${escapeHtml(item.lineId)}" aria-label="Itemi kaldır">×</button></div>`).join('');
@@ -533,30 +606,53 @@ function editorRecord(){
   const main=state.editor.main;
   const extras=state.editor.extras.map(item=>({...item,sale:cents($(`[data-extra-price="${CSS.escape(item.lineId)}"]`)?.value)}));
   const actualPrices={};$$('[data-actual-price]').forEach(input=>actualPrices[input.dataset.actualPrice]=cents(input.value));
-  return {main,charm:state.editor.charm,slab:state.editor.slab,extras,category:main?.category||state.editor.category,name:itemName(main),image:itemImage(main),mainSale:cents($('#main-sale').value),charmSale:cents($('#charm-sale').value),slabSale:cents($('#slab-sale').value),buyCents:cents($('#buy-price').value),boughtAt:new Date($('#bought-at').value).toISOString(),lockHours:clampLockHours(Number($('#lock-days').value)*24+Number($('#lock-hours').value)),notes:$('#trade-notes').value.trim(),actualPrices,soldAt:$('#mark-sold').checked?(state.trades.find(t=>t.id===state.editor.recordId)?.soldAt||new Date().toISOString()):null,updatedAt:new Date().toISOString()};
+  return {main,charm:state.editor.charm,slab:state.editor.slab,extras,category:main?.category||state.editor.category,name:itemName(main),image:itemImage(main),mainSale:cents($('#main-sale').value),charmSale:cents($('#charm-sale').value),slabSale:cents($('#slab-sale').value),buyCents:cents($('#buy-price').value),boughtAt:new Date($('#bought-at').value),lockHours:clampLockHours(Number($('#lock-days').value)*24+Number($('#lock-hours').value)),notes:$('#trade-notes').value.trim(),actualPrices,soldAt:$('#mark-sold').checked?new Date($('#sold-at').value):null,updatedAt:new Date().toISOString()};
 }
 function addRecordEvent(record,type,description,at=new Date().toISOString()){
   record.events=[...(record.events||[]),{type,description,at}];
 }
 async function saveEditor(event){
   event.preventDefault();
+  if($('#save-trade').disabled)return;
   if(!state.editor.main){toast('Önce bir ürün seç veya ürün adını kendin yaz.','error');return}
   if(!$('#buy-price').value||Number($('#buy-price').value)<0){$('#buy-price').focus();toast('Toplam alış maliyetini gir.','error');return}
   const record=editorRecord();
-  if(!record.boughtAt||Number.isNaN(new Date(record.boughtAt).getTime())){toast('Geçerli bir alış tarihi ve saati seç.','error');return}
-  if(record.soldAt){record.soldAt=state.trades.find(t=>t.id===state.editor.recordId)?.soldAt||new Date().toISOString();record.actualPrices=record.actualPrices||{main:record.mainSale}}
+  if(!Number.isFinite(record.boughtAt.getTime())){toast('Geçerli bir alış tarihi ve saati seç.','error');return}
   const previous=state.trades.find(t=>t.id===state.editor.recordId),eventTime=new Date().toISOString();
+  if(record.soldAt){
+    if(!Number.isFinite(record.soldAt.getTime())||record.soldAt<record.boughtAt||record.soldAt.getTime()>Date.now()){
+      $('#sold-at').focus();
+      toast('Satış zamanı alış ile şu an arasında olmalı.','error');
+      return;
+    }
+    record.soldAt=previous?.soldAt&&$('#sold-at').value===localInputValue(new Date(previous.soldAt))?previous.soldAt:record.soldAt.toISOString();
+    record.saleFees=previous?.saleFees??{feeRate:state.settings.feeRate,feeFixed:state.settings.feeFixed};
+  }
+  record.boughtAt=previous?.boughtAt&&$('#bought-at').value===localInputValue(new Date(previous.boughtAt))?previous.boughtAt:record.boughtAt.toISOString();
   if(previous){
     record.id=previous.id;record.createdAt=previous.createdAt||previous.updatedAt||previous.boughtAt;record.events=previous.events||[{type:'created',description:'İşlem kaydı oluşturuldu',at:record.createdAt}];
     if(!previous.soldAt&&record.soldAt)addRecordEvent(record,'sold','Satış tamamlandı; gerçek fiyatlar kaydedildi.',record.soldAt);
-    else if(previous.soldAt&&record.soldAt&&JSON.stringify(previous.actualPrices)!==JSON.stringify(record.actualPrices))addRecordEvent(record,'sale-edited','Gerçek satış fiyatları güncellendi.',eventTime);
+    else if(previous.soldAt&&record.soldAt&&(previous.soldAt!==record.soldAt||JSON.stringify(previous.actualPrices)!==JSON.stringify(record.actualPrices)))addRecordEvent(record,'sale-edited','Satış bilgileri güncellendi.',eventTime);
     else addRecordEvent(record,'updated','İşlem bilgileri güncellendi.',eventTime);
   }else{
-    const sequence=Number(state.settings.nextId)||1;record.id=`C-${String(sequence).padStart(6,'0')}`;state.settings.nextId=sequence+1;record.createdAt=eventTime;record.events=[{type:'created',description:'İşlem kaydı oluşturuldu',at:eventTime}];
+    record.createdAt=eventTime;
+    addRecordEvent(record,'created','İşlem kaydı oluşturuldu',eventTime);
     if(record.soldAt)addRecordEvent(record,'sold','Satış tamamlandı; gerçek fiyatlar kaydedildi.',record.soldAt);
-    await dbRequest('settings','put',{key:'app',value:state.settings});
   }
-  await dbRequest('trades','put',record);toast(`${record.id} ${previous?'güncellendi':'kaydedildi'}.`);
+  const button=$('#save-trade');
+  button.disabled=true;
+  try{
+    if(previous)await dbRequest('trades','put',record);
+    else await createTrade(record);
+  }catch{
+    toast('İşlem kaydedilemedi. Tekrar deneyin.','error');
+    return;
+  }finally{button.disabled=false}
+  const duration=saleDuration(record);
+  if(record.soldAt&&!previous?.soldAt&&duration){
+    const phrase=window.CSELL_LANGUAGE==='en'?'Sold after':'Satış süresi';
+    toast(`${phrase} · ${duration} · ${money(realizedProfit(record))} ${profitRate(record,realizedProfit(record))}`.trim());
+  }else toast(`${record.id} ${previous?'güncellendi':'kaydedildi'}.`);
   $('#trade-dialog').close();await refreshTrades();
 }
 function toggleAttachment(type,checked){
@@ -565,14 +661,29 @@ function toggleAttachment(type,checked){
   updateSalePreview();if($('#mark-sold').checked)renderActualPrices();
 }
 
+function comparableSales(record){
+  const name=itemName(recordMainItem(record));
+  return state.trades
+    .filter(other=>other.id!==record.id&&other.soldAt&&itemName(recordMainItem(other))===name)
+    .sort((a,b)=>Date.parse(b.soldAt)-Date.parse(a.soldAt))
+    .slice(0,3);
+}
 function openDetail(id){
   const record=state.trades.find(item=>item.id===id);if(!record)return;state.detailId=id;
   const detailPrice=(key,planned)=>record.soldAt?(record.actualPrices?.[key]??planned):planned;
   const itemList=[{key:'main',item:recordMainItem(record),price:detailPrice('main',record.mainSale)},{key:'charm',item:record.charm,price:detailPrice('charm',record.charmSale)},{key:'slab',item:record.slab,price:detailPrice('slab',record.slabSale)},...(record.extras||[]).map(extra=>{const key=extra.lineId||extra.id;return {key,item:extra.item||extra,price:detailPrice(key,extra.sale??0)}})].filter(row=>row.item);
   const actual=totalsFor(record,true),expected=totalsFor(record,false),profit=record.soldAt?actual.profit:expected.profit;
+  const duration=saleDuration(record);
   const unlock=unlockAt(record),timeline=[{description:'Ürün alış zamanı',at:record.boughtAt,type:'buy'},{description:isReady(record)?'Trade koruması kalktı':'Trade koruması kalkacak',at:unlock.toISOString(),type:'unlock'},...(record.events||[])].sort((a,b)=>new Date(a.at)-new Date(b.at));
   $('#detail-id').textContent=record.id;$('#detail-title').textContent=itemName(recordMainItem(record));
-  $('#detail-content').innerHTML=`<div class="detail-items">${itemList.map((row,index)=>`<div class="detail-item">${selectedImage(row.item)}<div><strong>${escapeHtml(itemName(row.item))}</strong><small>${escapeHtml(index===0?'Ana ürün':categoryName(row.item.category||'other'))} · ${record.soldAt?'gerçek satış':'tahmini satış'}</small></div><b>${money(row.price)}</b></div>`).join('')}</div><div class="detail-stats"><div class="detail-stat"><small>Toplam alış maliyeti</small><strong>${money(record.buyCents)}</strong></div><div class="detail-stat"><small>${record.soldAt?'Gerçekleşen net kâr':'Tahmini net kâr'}</small><strong class="${profit>=0?'money-positive':'money-negative'}">${record.soldAt?'':'~'}${money(profit)}</strong></div><div class="detail-stat"><small>${record.soldAt?'Net satış':'Tahmini net satış'}</small><strong>${money(record.soldAt?actual.net:expected.net)}</strong></div><div class="detail-stat"><small>Ürün satış ücretleri</small><strong>${money(record.soldAt?actual.fees:expected.fees)}</strong></div></div><div class="detail-lock">◷ Trade kilidinin açılış saati <span>·</span>${escapeHtml(localDateTime(unlock))}${record.soldAt?`<span>·</span>Satış ${escapeHtml(localDateTime(record.soldAt))}`:''}</div><div class="detail-timeline">${timeline.map(event=>`<div class="timeline-entry"><span>${event.type==='sold'?'✓':event.type==='updated'||event.type==='sale-edited'?'↻':'●'}</span><span>${escapeHtml(event.description)}<small>${escapeHtml(localDateTime(event.at))}</small></span></div>`).join('')}</div>${record.notes?`<div class="detail-notes">${escapeHtml(record.notes)}</div>`:''}`;
+  $('#detail-content').innerHTML=`<div class="detail-items">${itemList.map((row,index)=>`<div class="detail-item">${selectedImage(row.item)}<div><strong>${escapeHtml(itemName(row.item))}</strong><small>${escapeHtml(index===0?'Ana ürün':categoryName(row.item.category||'other'))} · ${record.soldAt?'gerçek satış':'tahmini satış'}</small></div><b>${money(row.price)}</b></div>`).join('')}</div><div class="detail-stats"><div class="detail-stat"><small>Toplam alış maliyeti</small><strong>${money(record.buyCents)}</strong></div><div class="detail-stat"><small>${record.soldAt?'Gerçekleşen net kâr':'Tahmini net kâr'}</small><strong class="${profit>=0?'money-positive':'money-negative'}">${profitMarkup(record,profit)}</strong></div><div class="detail-stat"><small>${record.soldAt?'Net satış':'Tahmini net satış'}</small><strong>${money(record.soldAt?actual.net:expected.net)}</strong></div><div class="detail-stat"><small>Ürün satış ücretleri</small><strong>${money(record.soldAt?actual.fees:expected.fees)}</strong></div>${duration?`<div class="detail-stat"><small>Satış süresi</small><strong>${duration}</strong></div>`:''}</div><div class="detail-lock">◷ Trade kilidinin açılış saati <span>·</span>${escapeHtml(localDateTime(unlock))}${record.soldAt?`<span>·</span>Satış ${escapeHtml(localDateTime(record.soldAt))}`:''}</div><div class="detail-timeline">${timeline.map(event=>`<div class="timeline-entry"><span>${event.type==='sold'?'✓':event.type==='updated'||event.type==='sale-edited'?'↻':'●'}</span><span>${escapeHtml(event.description)}<small>${escapeHtml(localDateTime(event.at))}</small></span></div>`).join('')}</div>${record.notes?`<div class="detail-notes">${escapeHtml(record.notes)}</div>`:''}`;
+  const comparisons=comparableSales(record);
+  if(comparisons.length){
+    $('#detail-content').insertAdjacentHTML('beforeend',`<section class="comparable-sales"><h3>Aynı ürünün son satışları</h3><ul>${comparisons.map(other=>{
+      const profit=realizedProfit(other),rate=profitRate(other,profit),duration=saleDuration(other);
+      return `<li><span>${shortDate(other.soldAt)}${duration?' · '+duration:''}</span><strong class="${profit>=0?'money-positive':'money-negative'}">${money(profit)}${rate?' · '+rate:''}</strong></li>`;
+    }).join('')}</ul></section>`);
+  }
   $('#detail-sold').hidden=!!record.soldAt;$('#detail-sold').textContent='Satıldı olarak işaretle';$('#detail-dialog').showModal();updateImageFallbacks($('#detail-content'));
 }
 async function deleteTrade(id){
@@ -580,18 +691,13 @@ async function deleteTrade(id){
   if(!confirm(`${record.id} — ${itemName(recordMainItem(record))} kaydı silinsin mi?`))return;
   await dbRequest('trades','delete',id);if(state.detailId===id)$('#detail-dialog').close();await refreshTrades();toast(`${id} silindi.`);
 }
-async function markSold(id){
-  const record=state.trades.find(t=>t.id===id);if(!record)return;
-  record.soldAt=new Date().toISOString();record.updatedAt=record.soldAt;record.actualPrices={main:record.mainSale};if(record.charm)record.actualPrices.charm=record.charmSale;if(record.slab)record.actualPrices.slab=record.slabSale;for(const extra of record.extras||[])record.actualPrices[extra.lineId||extra.id]=extra.sale||0;addRecordEvent(record,'sold','Satış tamamlandı; gerçek fiyatlar kaydedildi.',record.soldAt);
-  await dbRequest('trades','put',record);$('#detail-dialog').close();await refreshTrades();toast(`${id} satıldı olarak kaydedildi.`);
-}
 
 function exportCsv(){
   const rows=historyRows();if(!rows.length){toast('Dışa aktarılacak kayıt bulunmuyor.','error');return}
-  const headers=['İşlem No','Durum','Item','Kategori','Ek itemler','Alış zamanı','Trade açılış zamanı','Kilit (saat)','Alış maliyeti USD','Tahmini brüt satış USD','Tahmini komisyon USD','Tahmini net satış USD','Tahmini net kâr USD','Gerçek satış zamanı','Gerçek net satış USD','Gerçekleşen net kâr USD','Kayıt günlüğü','Not'].map(value=>window.CSELL_I18N?.translate?.(value)||value);
+  const headers=['İşlem No','Durum','Item','Kategori','Ek itemler','Alış zamanı','Trade açılış zamanı','Kilit (saat)','Alış maliyeti USD','Tahmini brüt satış USD','Tahmini komisyon USD','Tahmini net satış USD','Tahmini net kâr USD','Gerçek satış zamanı','Gerçek net satış USD','Gerçekleşen net kâr USD','Net getiri (%)','Satış süresi (dakika)','Kayıt günlüğü','Not'].map(value=>window.CSELL_I18N?.translate?.(value)||value);
   const quote=(v)=>`"${String(v??'').replaceAll('"','""')}"`;
   const translate=value=>window.CSELL_I18N?.translate?.(value)||value;
-  const data=rows.map(r=>{const expected=totalsFor(r),actual=totalsFor(r,true),extras=[r.charm,r.slab,...(r.extras||[]).map(x=>x.item||x)].filter(Boolean).map(itemName).join(' · '),log=(r.events||[]).map(event=>`${localDateTime(event.at)} ${translate(event.description)}`).join(' | ');return [r.id,translate(r.soldAt?'Satıldı':isReady(r)?'Satışa hazır':'Trade kilitli'),itemName(recordMainItem(r)),categoryName(recordMainItem(r).category||r.category),extras,localDateTime(r.boughtAt),localDateTime(unlockAt(r)),recordLockHours(r),(r.buyCents/100).toFixed(2),(expected.gross/100).toFixed(2),(expected.fees/100).toFixed(2),(expected.net/100).toFixed(2),(expected.profit/100).toFixed(2),r.soldAt?localDateTime(r.soldAt):'',r.soldAt?(actual.net/100).toFixed(2):'',r.soldAt?(actual.profit/100).toFixed(2):'',log,r.notes||'']});
+  const data=rows.map(r=>{const expected=totalsFor(r),actual=totalsFor(r,true),extras=[r.charm,r.slab,...(r.extras||[]).map(x=>x.item||x)].filter(Boolean).map(itemName).join(' · '),log=(r.events||[]).map(event=>`${localDateTime(event.at)} ${translate(event.description)}`).join(' | ');return [r.id,translate(r.soldAt?'Satıldı':isReady(r)?'Satışa hazır':'Trade kilitli'),itemName(recordMainItem(r)),categoryName(recordMainItem(r).category||r.category),extras,localDateTime(r.boughtAt),localDateTime(unlockAt(r)),recordLockHours(r),(r.buyCents/100).toFixed(2),(expected.gross/100).toFixed(2),(expected.fees/100).toFixed(2),(expected.net/100).toFixed(2),(expected.profit/100).toFixed(2),r.soldAt?localDateTime(r.soldAt):'',r.soldAt?(actual.net/100).toFixed(2):'',r.soldAt?(actual.profit/100).toFixed(2):'',r.soldAt&&returnOnCost(r,actual.profit)!==null?(returnOnCost(r,actual.profit)*100).toFixed(2):'',saleMinutes(r),log,r.notes||'']});
   const prefix=window.CSELL_LANGUAGE==='en'?'csell-trade-history':'csell-islem-gecmisi';
   const csv='\uFEFF'+[headers,...data].map(row=>row.map(quote).join(',')).join('\r\n');downloadBlob(csv,`${prefix}-${new Date().toISOString().slice(0,10)}.csv`,'text/csv;charset=utf-8');toast(`${rows.length} kayıt CSV olarak indirildi.`);
 }
@@ -649,9 +755,9 @@ function attachEvents(){
   for(const id of ['lock-days','lock-hours'])$(`#${id}`).addEventListener('input',()=>updateLockFields('lock-days','lock-hours'));
   for(const id of ['setting-lock-days','setting-lock-hours'])$(`#${id}`).addEventListener('input',()=>updateLockFields('setting-lock-days','setting-lock-hours'));
   $$('.queue-tab').forEach(button=>button.addEventListener('click',()=>{state.queueTab=button.dataset.queueTab;renderTradeQueue()}));
-  $('#mark-sold').addEventListener('change',event=>{$('#actual-prices').hidden=!event.target.checked;renderActualPrices(state.trades.find(t=>t.id===state.editor.recordId));updateProfitEstimate()});
+  $('#mark-sold').addEventListener('change',()=>{setSaleFields(state.trades.find(t=>t.id===state.editor.recordId));updateProfitEstimate()});
   $('#detail-edit').addEventListener('click',()=>{const id=state.detailId;$('#detail-dialog').close();openTradeDialog(id)});
-  $('#detail-sold').addEventListener('click',()=>markSold(state.detailId));
+  $('#detail-sold').addEventListener('click',()=>{$('#detail-dialog').close();openTradeDialog(state.detailId,true)});
   $('#filter-search').addEventListener('input',event=>{state.filters.search=event.target.value;renderHistory()});
   $('#filter-status').addEventListener('change',event=>{state.filters.status=event.target.value;renderHistory()});
   $('#filter-type').addEventListener('change',event=>{state.filters.type=event.target.value;renderHistory()});
