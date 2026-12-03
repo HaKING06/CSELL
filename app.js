@@ -1,6 +1,6 @@
 const DB_NAME = 'csell-local-v1';
 const DB_VERSION = 1;
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 const MAX_LOCK_HOURS = 169;
 const API_ROOT = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en';
 const CATALOG_FILES = {
@@ -261,7 +261,7 @@ function renderTradeQueue(){
   const link=$('#queue-view-all');link.dataset.historyStatus=isReadyTab?'ready':'locked';link.textContent=isReadyTab?(window.CSELL_LANGUAGE==='en'?'View all ready items →':'Tüm satışa hazırları gör →'):(window.CSELL_LANGUAGE==='en'?'View all locked items →':'Tüm kilitli kayıtları gör →');
   updateImageFallbacks(container);
 }
-function chartSvg(values,labels,step=false){
+function chartSvg(values,labels){
   const width=720,height=132,left=8,right=8,top=7,bottom=20,innerW=width-left-right,innerH=height-top-bottom;
   const all=[...values,0];let max=Math.max(...all),min=Math.min(...all);if(max===min){max+=1;min=Math.min(0,min)}const pad=Math.max((max-min)*.12,1);max+=pad;min-=pad*.28;
   const y=(v)=>top+(max-v)/(max-min)*innerH;
@@ -269,50 +269,28 @@ function chartSvg(values,labels,step=false){
   const path=values.map((value,i)=>{
     const [x,y]=point(values,i).split(',');
     if(!i)return `M${x},${y}`;
-    return step?`H${x} V${y}`:`L${x},${y}`;
+    return `L${x},${y}`;
   }).join(' ');
   const baseline=y(0),area=values.length?`${path} L ${left+innerW},${baseline} L ${left},${baseline} Z`:'';
   const grid=[0,1,2,3].map(i=>{const gy=top+i*innerH/3;return `<line class="grid-line" x1="${left}" y1="${gy}" x2="${width-right}" y2="${gy}"/>`}).join('');
   const labelIdx=[0,Math.floor((labels.length-1)/3),Math.floor(2*(labels.length-1)/3),labels.length-1].filter((n,i,a)=>n>=0&&a.indexOf(n)===i);
   const xLabels=labelIdx.map(i=>`<text class="axis-label" x="${left+(labels.length<=1?innerW/2:i*innerW/(labels.length-1))}" y="${height-3}" text-anchor="${i===0?'start':i===labels.length-1?'end':'middle'}">${escapeHtml(labels[i]||'')}</text>`).join('');
   const markerStep=Math.max(1,Math.ceil(values.length/60));
-  const points=values.map((v,i)=>(step?(i===0||i===values.length-1||v!==values[i-1]):(i%markerStep===0||i===values.length-1||v!==0))?`<circle class="chart-point" cx="${left+(values.length<=1?innerW/2:i*innerW/(values.length-1))}" cy="${y(v)}" r="2.5"/>`:'').join('');
+  const points=values.map((v,i)=>(i%markerStep===0||i===values.length-1||v!==0)?`<circle class="chart-point" cx="${left+(values.length<=1?innerW/2:i*innerW/(values.length-1))}" cy="${y(v)}" r="2.5"/>`:'').join('');
   return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="chartGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#a9ec84" stop-opacity=".17"/><stop offset="100%" stop-color="#a9ec84" stop-opacity="0"/></linearGradient></defs>${grid}<line class="grid-line" x1="${left}" y1="${baseline}" x2="${width-right}" y2="${baseline}"/>${values.some(v=>v!==0)?`<path class="chart-area" d="${area}"/>`:''}${path?`<path class="chart-line" d="${path}"/>`:''}${points}${xLabels}</svg>`;
 }
-function attachChartTooltip(container,totals,changes,dates,granularity){
-  if(!container.querySelector('svg'))return;
-  const tooltip=document.createElement('div');tooltip.className='chart-tooltip';tooltip.setAttribute('role','tooltip');tooltip.hidden=true;
-  const crosshair=document.createElement('div');crosshair.className='chart-crosshair';crosshair.hidden=true;
-  container.append(crosshair,tooltip);container._chartPoint=-1;
-  container.onpointermove=event=>{
-    const rect=container.getBoundingClientRect();if(!rect.width||!totals.length)return;
-    const plotLeft=rect.width*(8/720),plotWidth=rect.width*(704/720),x=Math.min(plotLeft+plotWidth,Math.max(plotLeft,event.clientX-rect.left));
-    const index=totals.length===1?0:Math.round((x-plotLeft)/plotWidth*(totals.length-1));
-    const pointX=plotLeft+(totals.length===1?plotWidth/2:index*plotWidth/(totals.length-1));
-    if(container._chartPoint!==index){
-      const date=dates[index],options=granularity==='day'?{weekday:'short',day:'numeric',month:'long',year:'numeric'}:granularity==='year'?{year:'numeric'}:{month:'long',year:'numeric'};
-      const dateLabel=new Intl.DateTimeFormat(locale(),options).format(date);
-      const cumulative=window.CSELL_LANGUAGE==='en'?'Cumulative net profit':'Birikimli net kâr';
-      const change=window.CSELL_LANGUAGE==='en'?'Net profit this period':'Bu dilimde net kâr';
-      tooltip.innerHTML=`<strong>${escapeHtml(dateLabel)}</strong><span><i class="legend-dot realized"></i>${cumulative}<b>${money(totals[index])}</b></span><span>${change}<b>${money(changes[index])}</b></span>`;
-      container._chartPoint=index;
-    }
-    tooltip.hidden=false;crosshair.hidden=false;
-    const tooltipWidth=tooltip.offsetWidth||190,tooltipHeight=tooltip.offsetHeight||62;
-    tooltip.style.left=`${Math.max(6,Math.min(rect.width-tooltipWidth-6,pointX+10))}px`;
-    tooltip.style.top=`${Math.max(6,Math.min(rect.height-tooltipHeight-6,event.clientY-rect.top-tooltipHeight-8))}px`;
-    crosshair.style.left=`${pointX}px`;
-  };
-  container.onpointerleave=()=>{tooltip.hidden=true;crosshair.hidden=true;container._chartPoint=-1};
-}
-function profitHistory(records,range,now=new Date()){
-  const sold=records.filter(record=>record.soldAt)
-    .map(record=>({record,date:new Date(record.soldAt)}))
-    .filter(({date})=>date<=now);
+function tradeActivity(records,range,now=new Date()){
+  const events=[];
+  for(const record of records){
+    const purchase=new Date(record.boughtAt);
+    if(record.boughtAt&&purchase<=now)events.push({record,date:purchase,sale:false});
+    const sale=new Date(record.soldAt);
+    if(record.soldAt&&sale<=now)events.push({record,date:sale,sale:true});
+  }
   const days=Number(range)||30, allTime=range==='all';
   const dayNumber=date=>Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000;
   const monthNumber=date=>date.getFullYear()*12+date.getMonth();
-  const earliest=sold.reduce((first,{date})=>date<first?date:first,now);
+  const earliest=events.reduce((first,{date})=>date<first?date:first,now);
   const longHistory=allTime&&dayNumber(now)-dayNumber(earliest)>=730;
   const yearly=longHistory&&monthNumber(now)-monthNumber(earliest)>=180;
   const monthly=longHistory||days===365;
@@ -322,36 +300,119 @@ function profitHistory(records,range,now=new Date()){
     :new Date(now.getFullYear(),now.getMonth(),now.getDate()-days+1);
   const indexOf=date=>yearly?date.getFullYear()-start.getFullYear()
     :monthly?monthNumber(date)-monthNumber(start):dayNumber(date)-dayNumber(start);
-  const dates=Array.from({length:indexOf(now)+1},(_,i)=>yearly
-    ?new Date(start.getFullYear()+i,0,1)
-    :monthly?new Date(start.getFullYear(),start.getMonth()+i,1)
-    :new Date(start.getFullYear(),start.getMonth(),start.getDate()+i));
-  const changes=Array(dates.length).fill(0);
-  let sales=0;
-  for(const {record,date} of sold){
-    const index=indexOf(date);
-    if(index<0)continue;
-    changes[index]+=realizedProfit(record);
-    sales++;
+  const buckets=Array.from({length:indexOf(now)+1},(_,i)=>({
+    date:yearly?new Date(start.getFullYear()+i,0,1)
+      :monthly?new Date(start.getFullYear(),start.getMonth()+i,1)
+      :new Date(start.getFullYear(),start.getMonth(),start.getDate()+i),
+    purchases:0,sales:0,cost:0,expected:0,realized:0,cumulative:0
+  }));
+  for(const {record,date,sale} of events){
+    const bucket=buckets[indexOf(date)];
+    if(!bucket)continue;
+    if(sale){
+      bucket.sales++;
+      bucket.realized+=realizedProfit(record);
+    }else{
+      bucket.purchases++;
+      bucket.cost+=Number(record.buyCents)||0;
+      bucket.expected+=totalsFor(record,false).profit;
+    }
   }
-  let total=0;
-  const totals=changes.map(change=>total+=change);
-  return {dates,granularity,changes,totals,total,sales};
+  const summary={cost:0,expected:0,realized:0,purchases:0,sales:0,inactive:0};
+  for(const bucket of buckets){
+    for(const key of ['cost','expected','realized','purchases','sales'])summary[key]+=bucket[key];
+    if(!bucket.purchases&&!bucket.sales)summary.inactive++;
+    bucket.cumulative=summary.realized;
+  }
+  return {buckets,summary,granularity};
 }
+
+function activityPlot(buckets,cumulative){
+  const width=720,height=160;
+  const values=[0,...buckets.flatMap(bucket=>cumulative?[bucket.cumulative]:[bucket.expected,bucket.realized])];
+  const min=Math.min(...values),max=Math.max(...values);
+  const interval=Math.max((max-min)/3,100);
+  const step=10**Math.floor(Math.log10(interval));
+  const tickStep=(Math.ceil(interval/step)<=2?2:Math.ceil(interval/step)<=5?5:10)*step;
+  const lower=Math.floor(min/tickStep)*tickStep,upper=Math.max(lower+tickStep,Math.ceil(max/tickStep)*tickStep);
+  const y=value=>8+(upper-value)/(upper-lower)*144;
+  const ticks=Array.from({length:(upper-lower)/tickStep+1},(_,i)=>lower+i*tickStep)
+    .map(value=>({value,y:y(value)}));
+  const slot=width/buckets.length;
+  const x=index=>(index+.5)*slot;
+  const grid=ticks.map(tick=>`<line class="grid-line ${tick.value===0?'activity-baseline':''}" x1="0" x2="720" y1="${tick.y}" y2="${tick.y}"/>`).join('');
+  let series;
+  if(cumulative){
+    const line=buckets.map((bucket,i)=>i?`H${x(i)} V${y(bucket.cumulative)}`:`M0,${y(0)} H${x(i)} V${y(bucket.cumulative)}`).join(' ');
+    const end=y(buckets.at(-1).cumulative);
+    series=`<path class="activity-area" d="${line} H720 V${y(0)} H0 Z"/><path class="chart-line" d="${line} H720"/><circle class="chart-point" cx="${x(buckets.length-1)}" cy="${end}" r="3"/>`;
+  }else{
+    const size=Math.min(16,slot*.35),gap=Math.min(1,slot*.08),baseline=y(0);
+    series=buckets.map((bucket,i)=>[['expected','purchases'],['realized','sales']].map(([key,count],column)=>{
+      if(!bucket[count])return '';
+      const valueY=y(bucket[key]);
+      return `<rect class="activity-bar activity-${key}" x="${x(i)+(column?gap:-size-gap)}" y="${Math.min(baseline,valueY)}" width="${size}" height="${Math.max(2,Math.abs(baseline-valueY))}" rx="1"/>`;
+    }).join('')).join('');
+  }
+  const svg=`<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${grid}${series}</svg>`;
+  return {svg,ticks};
+}
+
 function renderProfitChart(){
   const range=$('#chart-range').value;
-  const {dates,granularity,changes,totals,total,sales}=profitHistory(state.trades,range);
-  const options=granularity==='year'?{year:'numeric'}:granularity==='month'
-    ?{month:'short',year:'2-digit'}:{day:'numeric',month:'short'};
-  const format=new Intl.DateTimeFormat(locale(),options);
-  const chart=$('#profit-chart');
-  chart.onpointermove=null;
-  chart.onpointerleave=null;
-  chart.innerHTML=sales?chartSvg(totals.map(value=>value/100),dates.map(date=>format.format(date)),true)
-    :'<div class="chart-placeholder">Bu dönemde tamamlanan satış yok.</div>';
-  if(sales)attachChartTooltip(chart,totals,changes,dates,granularity);
-  $('#chart-total').textContent=money(total);
-  $('#chart-period').textContent=range==='all'?'tüm tarihler':range==='365'?'son 12 ay':`son ${range} gün`;
+  const cumulative=$('#chart-mode-total').getAttribute('aria-pressed')==='true';
+  const {buckets,summary,granularity}=tradeActivity(state.trades,range);
+  const chart=$('#profit-chart'),cursor=$('#activity-cursor');
+  const previous=buckets[Number(cursor.value)];
+  const keepSelection=cursor.dataset.range===range&&cursor.dataset.date===previous?.date.toISOString();
+  const selected=keepSelection?Number(cursor.value):buckets.length-1;
+  const english=window.CSELL_LANGUAGE==='en';
+  const dateFormat=new Intl.DateTimeFormat(locale(),granularity==='day'?{day:'numeric',month:'long',year:'numeric'}:granularity==='month'?{month:'long',year:'numeric'}:{year:'numeric'});
+  const axisFormat=new Intl.DateTimeFormat(locale(),granularity==='day'?{day:'numeric',month:'short'}:granularity==='month'?{month:'short',year:'2-digit'}:{year:'numeric'});
+  const axisMoney=new Intl.NumberFormat(locale(),{style:'currency',currency:'USD',maximumFractionDigits:0});
+  const {svg,ticks}=activityPlot(buckets,cumulative);
+  chart.innerHTML=svg+'<span class="activity-crosshair" aria-hidden="true"></span>';
+  const yLabels=$('#activity-y-labels');
+  const axisValues=ticks.map(tick=>axisMoney.format(tick.value/100));
+  yLabels.style.setProperty('--activity-axis-width',`${Math.max(...axisValues.map(value=>value.length))}ch`);
+  yLabels.innerHTML=ticks.map((tick,index)=>`<span style="top:${tick.y/1.6}%">${escapeHtml(axisValues[index])}</span>`).join('');
+  const axis=[0,Math.floor((buckets.length-1)/2),buckets.length-1];
+  $('#activity-x-labels').innerHTML=[...new Set(axis)].map((i)=>`<span>${escapeHtml(axisFormat.format(buckets[i].date))}</span>`).join('');
+  $('#activity-chart-legend').hidden=cumulative;
+  $('#activity-total-legend').hidden=!cumulative;
+  $('#activity-cost').textContent=money(summary.cost);
+  $('#activity-expected').textContent=money(summary.expected);
+  $('#chart-total').textContent=money(summary.realized);
+  const units=granularity==='day'?(english?'Inactive days':'Boş gün'):granularity==='month'?(english?'Inactive months':'Boş ay'):(english?'Inactive years':'Boş yıl');
+  $('#activity-inactive-label').textContent=units;
+  $('#activity-inactive').textContent=new Intl.NumberFormat(locale()).format(summary.inactive);
+  cursor.max=buckets.length-1;
+  cursor.dataset.range=range;
+
+  const selectBucket=index=>{
+    const bucket=buckets[index];
+    const date=dateFormat.format(bucket.date);
+    const countText=english?`${bucket.purchases} purchases · ${bucket.sales} sales`:`${bucket.purchases} alış · ${bucket.sales} satış`;
+    const status=bucket.purchases||bucket.sales?countText:(english?'No activity':'İşlem yok');
+    cursor.value=index;
+    cursor.dataset.date=bucket.date.toISOString();
+    cursor.setAttribute('aria-valuetext',`${date}, ${status}`);
+    chart.lastElementChild.style.left=`${(index+.5)/buckets.length*100}%`;
+    $('#activity-date').textContent=date;
+    $('#activity-counts').textContent=status;
+    $('#activity-detail-cost').textContent=money(bucket.cost);
+    $('#activity-detail-expected').textContent=money(bucket.expected);
+    $('#activity-detail-realized').textContent=money(bucket.realized);
+    $('#activity-detail-cumulative').textContent=money(bucket.cumulative);
+  };
+  cursor.oninput=()=>selectBucket(Number(cursor.value));
+  cursor.onpointermove=event=>{
+    if(event.pointerType==='mouse'&&!event.buttons){
+      const rect=chart.getBoundingClientRect();
+      selectBucket(Math.max(0,Math.min(buckets.length-1,Math.floor((event.clientX-rect.left)/rect.width*buckets.length))));
+    }
+  };
+  selectBucket(selected);
 }
 
 function historyRows(){
@@ -757,7 +818,12 @@ function attachEvents(){
   $('#clear-filters').addEventListener('click',()=>{$('#filter-search').value='';$('#filter-status').value='all';$('#filter-type').value='all';$('#filter-wear').value='all';$('#filter-from').value='';$('#filter-to').value='';$('#filter-sort').value='date-desc';state.filters={search:'',status:'all',type:'all',wear:'all',from:'',to:'',sort:'date-desc'};renderHistory()});
   $('#export-csv').addEventListener('click',exportCsv);$('#export-json').addEventListener('click',exportJson);$('#backup-json').addEventListener('click',exportJson);
   $('#restore-file').addEventListener('change',event=>{const file=event.target.files?.[0];if(file)restoreJson(file);event.target.value=''});
-  $('#chart-range').addEventListener('change',renderProfitChart);$('#report-month').addEventListener('change',renderReports);
+  $('#chart-range').addEventListener('change',renderProfitChart);
+  $$('#activity-modes button').forEach(button=>button.addEventListener('click',()=>{
+    $$('#activity-modes button').forEach(mode=>mode.setAttribute('aria-pressed',String(mode===button)));
+    renderProfitChart();
+  }));
+  $('#report-month').addEventListener('change',renderReports);
   $('#setting-language').addEventListener('change',async event=>{
     const language=event.target.value==='tr'?'tr':'en';state.settings.language=language;
     await dbRequest('settings','put',{key:'app',value:state.settings});

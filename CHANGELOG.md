@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- The dashboard separates purchases and their recorded profit targets from net profit on completed sales. Inactive periods are visible in the calendar and summary.
+- Switch between trade activity and cumulative profit, and inspect individual periods by mouse, keyboard or touch.
+
 ## 1.1.1
 
 - The dashboard charts cumulative realized profit for the selected period. Estimated profit stays in the open-trades summary.

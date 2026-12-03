@@ -70,3 +70,43 @@
 .comparable-sales ul{list-style:none;margin:6px 0 0;padding:0}
 .comparable-sales li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;padding:6px 0;font-size:11px}
 #detail-sold,#detail-edit{min-height:44px}
+
+.activity-panel{min-width:0}
+.activity-panel .chart-controls select{height:40px;font-size:11px;max-width:none}
+.activity-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
+.activity-summary>div{display:grid;align-content:start;gap:5px;min-width:0;padding:9px 10px;border:1px solid #293a43;border-radius:7px;background:#121e25}
+.activity-summary span,.activity-selection dt{color:#a3b4ba;font-size:10px;line-height:1.35}
+.activity-summary strong{font:650 17px var(--display);overflow-wrap:anywhere}
+.activity-summary>div:nth-child(2) strong{color:#7bd8d1}
+.activity-summary>div:nth-child(3) strong{color:#b3f184}
+.activity-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.activity-modes{display:inline-flex;max-width:100%;gap:2px;padding:2px;border:1px solid #2b3d46;border-radius:7px;background:#10191f}
+.activity-modes button{min-height:38px;padding:0 10px;border:1px solid transparent;border-radius:5px;background:transparent;color:#a3b4ba;font-size:11px;text-align:center}
+.activity-modes button[aria-pressed=true]{border-color:#476256;background:#23392d;color:#dcf3d3}
+.activity-legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:10px;color:#a3b4ba}
+.activity-legend[hidden]{display:none}
+.activity-grid{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:8px;row-gap:5px}
+#activity-y-labels{position:relative;min-width:max(34px,var(--activity-axis-width,0ch));font:10px var(--mono)}
+#activity-y-labels span{position:absolute;right:0;transform:translateY(-50%)}
+#activity-y-labels span,#activity-x-labels span{color:#a3b4ba;white-space:nowrap;font:10px var(--mono)}
+#activity-x-labels{display:flex;grid-column:2;justify-content:space-between;gap:3px}
+#activity-x-labels span:only-child{margin:auto}
+.activity-plot{position:relative;min-width:0;border-radius:3px}
+#profit-chart{height:164px;margin:0;overflow:hidden}
+#profit-chart .activity-baseline{stroke:#617680;stroke-dasharray:none}
+.activity-expected{fill:#7bd8d1}
+.activity-realized{fill:#b3f184}
+.activity-area{fill:#a9ec8420}
+.activity-crosshair{position:absolute;inset-block:5% 5%;width:1px;background:#d3e1e8a6;pointer-events:none}
+#activity-cursor{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:crosshair;touch-action:pan-y}
+.activity-plot:focus-within{outline:2px solid #7bd8d1;outline-offset:3px}
+.activity-selection{margin-top:12px;padding:10px 12px;border:1px solid #293a43;border-radius:7px;background:#101a21}
+.activity-selection-date{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;font-size:11px}
+.activity-selection-date span{color:#9eafb6}
+.activity-selection dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 12px;margin:9px 0 0}
+.activity-selection dd{margin:3px 0 0;font:11px var(--mono);overflow-wrap:anywhere}
+@media(max-width:600px){
+  .activity-summary,.activity-selection dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .activity-modes button,.activity-panel .chart-controls select{min-height:44px}
+  #profit-chart{height:150px}
+}
