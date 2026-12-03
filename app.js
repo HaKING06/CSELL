@@ -1,6 +1,6 @@
 const DB_NAME = 'csell-local-v1';
 const DB_VERSION = 1;
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const MAX_LOCK_HOURS = 169;
 const API_ROOT = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en';
 const CATALOG_FILES = {
@@ -13,7 +13,7 @@ const LABELS = {
   charm:'Charm', music_kit:'Müzik kiti', patch:'Patch', graffiti:'Graffiti', collectible:'Koleksiyon ürünü', key:'Kasa anahtarı', other:'Diğer'
 };
 const PILL_CATEGORIES = ['skin','case','agent','sticker','sticker_slab','charm','music_kit','patch','graffiti','collectible','key'];
-const state = { db:null, trades:[], settings:{ feeRate:2, feeFixed:0, lockHours:168, nextId:1 }, catalog:new Map(), catalogPromises:new Map(), catalogUpdated:new Map(), activePage:'dashboard', queueTab:'ready', readyIdsSeen:new Set(), editor:{ recordId:null, category:'skin', main:null, charm:null, slab:null, extras:[], selectedItem:null }, detailId:null, filters:{ search:'',status:'all',type:'all',wear:'all',from:'',to:'',sort:'date-desc' } };
+const state = { db:null, trades:[], settings:{ feeRate:2, feeFixed:0, lockHours:168, nextId:1 }, catalog:new Map(), catalogPromises:new Map(), catalogUpdated:new Map(), activePage:'dashboard', queueTab:null, queueItems:[], editor:{ recordId:null, category:'skin', main:null, charm:null, slab:null, extras:[], selectedItem:null }, detailId:null, filters:{ search:'',status:'all',type:'all',wear:'all',from:'',to:'',sort:'date-desc' } };
 const $ = (selector, root=document) => root.querySelector(selector);
 const $$ = (selector, root=document) => [...root.querySelectorAll(selector)];
 const locale = () => window.CSELL_I18N?.locale?.() || 'tr-TR';
@@ -233,8 +233,6 @@ function renderDashboard(){
   }).join('');
   $('#dashboard-empty').hidden=state.trades.length!==0;
   $('#recent-body').closest('.table-wrap').hidden=state.trades.length===0;
-  const readyIds=new Set(state.trades.filter(t=>!t.soldAt&&isReady(t)).map(t=>t.id));
-  if([...readyIds].some(id=>!state.readyIdsSeen.has(id)))state.queueTab='ready';state.readyIdsSeen=readyIds;
   renderTradeQueue();renderProfitChart();updateImageFallbacks();
 }
 function countdown(target){
@@ -247,10 +245,36 @@ function renderTradeQueue(){
   const ready=state.trades.filter(t=>!t.soldAt&&isReady(t)).sort((a,b)=>unlockAt(b)-unlockAt(a));
   const locked=state.trades.filter(t=>!t.soldAt&&!isReady(t)).sort((a,b)=>unlockAt(a)-unlockAt(b));
   $('#ready-count').textContent=String(ready.length);$('#locked-count').textContent=String(locked.length);
-  if(!ready.length&&locked.length)state.queueTab='locked';else if(!locked.length&&ready.length)state.queueTab='ready';
-  $$('.queue-tab').forEach(button=>{const active=button.dataset.queueTab===state.queueTab;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active))});
-  const isReadyTab=state.queueTab==='ready',items=(isReadyTab?ready:locked).slice(0,4),container=$('#unlock-list');
+  state.queueTab??=ready.length||!locked.length?'ready':'locked';
+  const isReadyTab=state.queueTab==='ready';
+  state.queueItems=isReadyTab?ready:locked;
+  $$('.queue-tab').forEach(button=>{
+    const active=button.dataset.queueTab===state.queueTab;
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-selected',String(active));
+    button.tabIndex=active?0:-1;
+  });
+  $('#unlock-list').setAttribute('aria-labelledby',`queue-tab-${state.queueTab}`);
   $('#queue-title').textContent=isReadyTab?'Satışa hazır':'Yakında açılacaklar';
+  const link=$('#queue-view-all');link.dataset.historyStatus=isReadyTab?'ready':'locked';link.textContent=isReadyTab?(window.CSELL_LANGUAGE==='en'?'View all ready items →':'Tüm satışa hazırları gör →'):(window.CSELL_LANGUAGE==='en'?'View all locked items →':'Tüm kilitli kayıtları gör →');
+  link.hidden=!state.queueItems.length;
+  $('#unlock-list').dataset.queueDirty='true';
+  renderQueuePreview();
+}
+
+function renderQueuePreview(){
+  const container=$('#unlock-list');
+  if(!container.clientWidth)return;
+  const layout=getComputedStyle(container);
+  const rowHeight=parseFloat(layout.gridAutoRows);
+  const columns=layout.gridTemplateColumns.split(' ').length;
+  const height=parseFloat(layout.maxHeight)||container.clientHeight;
+  const count=Math.min(state.queueItems.length,Math.max(1,Math.floor(height/rowHeight))*columns);
+  if(!container.dataset.queueDirty&&container.childElementCount===Math.max(1,count))return;
+  const isReadyTab=state.queueTab==='ready';
+  const focusedId=container.contains(document.activeElement)?document.activeElement.dataset.id:null;
+  const items=state.queueItems.slice(0,count);
+  delete container.dataset.queueDirty;
   if(!items.length){container.innerHTML=`<div class="empty-unlocks">${isReadyTab?'Satışa hazır kayıt bulunmuyor.':'Aktif trade kilidi bulunmuyor.'}</div>`}
   else container.innerHTML=items.map(record=>{
     const item=recordMainItem(record),image=itemImage(item),date=unlockAt(record),profit=plannedProfit(record);
@@ -258,7 +282,11 @@ function renderTradeQueue(){
     const status=isReadyTab?(window.CSELL_LANGUAGE==='en'?'Ready to sell':'Satışa hazır'):`${escapeHtml(countdown(date))}<small>${window.CSELL_LANGUAGE==='en'?'left':'kaldı'}</small>`;
     return `<button type="button" class="unlock-item" data-action="detail" data-id="${escapeHtml(record.id)}"><span class="unlock-thumb">${image?`<img loading="lazy" src="${escapeHtml(image)}" alt="">`:'◈'}</span><span class="unlock-item-copy"><strong>${escapeHtml(itemName(item))}</strong><small>${secondary}</small></span><span class="unlock-countdown${isReadyTab?' is-ready':''}"${isReadyTab?'':` data-countdown="${escapeHtml(date.toISOString())}"`}>${status}</span></button>`
   }).join('');
-  const link=$('#queue-view-all');link.dataset.historyStatus=isReadyTab?'ready':'locked';link.textContent=isReadyTab?(window.CSELL_LANGUAGE==='en'?'View all ready items →':'Tüm satışa hazırları gör →'):(window.CSELL_LANGUAGE==='en'?'View all locked items →':'Tüm kilitli kayıtları gör →');
+  if(focusedId){
+    const focusTarget=[...container.querySelectorAll('button')].find(button=>button.dataset.id===focusedId)
+      ||(items.length?$('#queue-view-all'):$(`#queue-tab-${state.queueTab}`));
+    focusTarget.focus({preventScroll:true});
+  }
   updateImageFallbacks(container);
 }
 function chartSvg(values,labels){
@@ -803,7 +831,21 @@ function attachEvents(){
   const updateLockFields=(daysId,hoursId)=>{const days=$(`#${daysId}`),hours=$(`#${hoursId}`),total=clampLockHours((Number(days.value)||0)*24+(Number(hours.value)||0));setLockInputs(days,hours,total);updateUnlockPreview()};
   for(const id of ['lock-days','lock-hours'])$(`#${id}`).addEventListener('input',()=>updateLockFields('lock-days','lock-hours'));
   for(const id of ['setting-lock-days','setting-lock-hours'])$(`#${id}`).addEventListener('input',()=>updateLockFields('setting-lock-days','setting-lock-hours'));
-  $$('.queue-tab').forEach(button=>button.addEventListener('click',()=>{state.queueTab=button.dataset.queueTab;renderTradeQueue()}));
+  const queueTabs=$$('.queue-tab');
+  queueTabs.forEach((button,index)=>{
+    button.addEventListener('click',()=>{state.queueTab=button.dataset.queueTab;renderTradeQueue()});
+    button.addEventListener('keydown',event=>{
+      const destinations={ArrowLeft:(index+queueTabs.length-1)%queueTabs.length,ArrowRight:(index+1)%queueTabs.length,Home:0,End:queueTabs.length-1};
+      const next=queueTabs[destinations[event.key]];
+      if(!next)return;
+      event.preventDefault();
+      next.click();
+      next.focus();
+    });
+  });
+  const queueResize=new ResizeObserver(()=>renderQueuePreview());
+  queueResize.observe($('.lock-panel'));
+  window.addEventListener('resize',()=>renderQueuePreview());
   $('#mark-sold').addEventListener('change',()=>{setSaleFields(state.trades.find(t=>t.id===state.editor.recordId));updateProfitEstimate()});
   $('#detail-edit').addEventListener('click',()=>{const id=state.detailId;$('#detail-dialog').close();openTradeDialog(id)});
   $('#detail-sold').addEventListener('click',()=>{$('#detail-dialog').close();openTradeDialog(state.detailId,true)});

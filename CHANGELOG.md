@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- The sales queue fits complete rows to the available panel height and adapts to the viewport when stacked.
+- Ready and locked tabs support keyboard navigation and an empty state for either filter.
+
 ## 1.2.0
 
 - The dashboard separates purchases and their recorded profit targets from net profit on completed sales. Inactive periods are visible in the calendar and summary.
